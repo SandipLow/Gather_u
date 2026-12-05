@@ -7,6 +7,7 @@
     import SFUClient from "../lib/sfu";
     import * as api from "../lib/api";
     import Guide from "../components/Guide.svelte";
+    import ChatPanel from "../components/ChatPanel.svelte";
     import { displayGuideText } from "../lib/utils";
 
     const TEST_SFU = import.meta.env.VITE_ENABLE_SFU === true || import.meta.env.VITE_ENABLE_SFU === "true";
@@ -18,9 +19,23 @@
     let stream: MediaStream | null = null;
     let sfu: SFUClient | null = null;
     let remoteStreams = new Map<string, PlayerData & { stream: MediaStream }>(); // playerId -> PlayerData + MediaStream
+    let nearPlayers: PlayerData[] = [];
     let connectionStatus = "Connecting...";
     let connectionColor = "#facc15";
     let latency = "--";
+
+    function handleNearsChange(players: PlayerData[]) {
+        nearPlayers = players;
+    }
+
+    function handleChatFocusChange(focused: boolean) {
+        if (game?.input.keyboard) {
+            game.input.keyboard.enabled = !focused;
+        }
+        if (!focused) {
+            window.focus();
+        }
+    }
 
     function attachStream(node: HTMLVideoElement, mediaStream: MediaStream|null) {
         if (!mediaStream) {
@@ -95,8 +110,14 @@
                 connectionStatus = "Reconnecting...";
                 connectionColor = "#f59e0b";
                 latency = "--";
+                nearPlayers = [];
 
-                game?.scene.start("CityScene", { playerData, socket, sfu });
+                game?.scene.start("CityScene", {
+                    playerData,
+                    socket,
+                    sfu,
+                    onNearsChange: handleNearsChange,
+                });
             };
 
             socket.onClose = () => {
@@ -176,6 +197,9 @@
 
                 input: {
                     activePointers: 3, // Enable multi-touch pointers
+                    mouse: {
+                        preventDefaultDown: false,
+                    },
                     touch: {
                         capture: true
                     }
@@ -200,6 +224,7 @@
                         playerData,
                         socket,
                         sfu,
+                        onNearsChange: handleNearsChange,
                     });
                 };
 
@@ -222,6 +247,7 @@
 
     onDestroy(() => {
         displayGuideText("");
+        nearPlayers = [];
         socket?.close();
         sfu?.close();
         game?.destroy(true);
@@ -273,6 +299,14 @@
     <div id="game-wrapper">
         <div id="game-container"></div>
         <Guide />
+        {#if nearPlayers.length > 0}
+            <ChatPanel
+                {socket}
+                {nearPlayers}
+                {playerData}
+                onInputFocusChange={handleChatFocusChange}
+            />
+        {/if}
     </div>
 
     {#if remoteStreams.size > 0}

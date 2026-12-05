@@ -6,7 +6,7 @@ abstract class BasePlayer extends Phaser.GameObjects.GameObject {
     protected playerData: PlayerData;
     protected position: { x: number; y: number };
     protected animationPrefix: string;
-    protected chatBubble?: Phaser.GameObjects.Text;
+    protected nameLabel?: Phaser.GameObjects.Text;
     public lasttimestamp: number = 0;
 
     constructor(scene: Phaser.Scene, playerData: PlayerData) {
@@ -17,7 +17,7 @@ abstract class BasePlayer extends Phaser.GameObjects.GameObject {
         this.animationPrefix = playerData.id + '-';
 
         this.createAnimations();
-        this.createChatBubble();
+        this.createNameLabel();
     }
 
     private createAnimations() {
@@ -36,30 +36,37 @@ abstract class BasePlayer extends Phaser.GameObjects.GameObject {
         }
     }
 
-    private createChatBubble() {
-        this.chatBubble = this.scene.add.text(0, 0, '', {
-            fontSize: '12px',
-            color: '#fff',
-            backgroundColor: '#000',
-            padding: { x: 5, y: 2 },
+    private createNameLabel() {
+        this.nameLabel = this.scene.add.text(this.position.x, this.position.y - 18, this.playerData.name || '', {
+            fontSize: '10px',
+            color: '#f8fafc',
+            backgroundColor: 'rgba(15, 23, 42, 0.78)',
+            padding: { x: 4, y: 2 },
             align: 'center',
+            resolution: 2,
         });
 
-        this.chatBubble.setOrigin(0.5);
-        this.chatBubble.setDepth(1000);
-        this.chatBubble.setVisible(false);
+        this.nameLabel.setOrigin(0.5);
+        this.nameLabel.setDepth(1000);
+        this.nameLabel.setVisible(false);
     }
 
     update(animation?: string | null, x?: number, y?: number, timestamp?: number) {
         // allow subclasses to pass optional networked position/animation params
-        this.chatBubble?.setPosition(this.position.x, this.position.y - 20);
+        this.nameLabel?.setPosition(this.position.x, this.position.y - 18);
     }
 
-    showChatMessage(message: string) {
-        this.chatBubble?.setText(message);
-        this.chatBubble?.setVisible(true);
+    setNameVisible(visible: boolean) {
+        if (visible) {
+            this.nameLabel?.setPosition(this.position.x, this.position.y - 18);
+        }
+        this.nameLabel?.setVisible(visible);
+    }
 
-        this.scene.time.delayedCall(3000, () => this.chatBubble?.setVisible(false));
+    override destroy(fromScene?: boolean) {
+        this.nameLabel?.destroy();
+        this.nameLabel = undefined;
+        super.destroy(fromScene);
     }
 
     getPosition() { return this.position; }
@@ -190,6 +197,7 @@ export class OtherPlayer extends BasePlayer {
         if (this.isDriving) {
             this.sprite.setVisible(false);
             this.sprite.anims?.stop();
+            this.setNameVisible(false);
             return;
         }
 

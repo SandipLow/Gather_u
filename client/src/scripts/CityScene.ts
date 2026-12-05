@@ -25,9 +25,9 @@ export default class CityScene extends Phaser.Scene {
     private overlay: Phaser.GameObjects.Graphics | null = null;
     private overlayMask: Phaser.GameObjects.Graphics | null = null;
     private nears: Set<OtherPlayer> = new Set();
+    private onNearsChange: ((nearPlayers: PlayerData[]) => void) | null = null;
     private cursors: Phaser.Types.Input.Keyboard.CursorKeys | null = null;
     private keyE: Phaser.Input.Keyboard.Key | null = null;
-    private chatInput: Phaser.GameObjects.DOMElement | null = null;
     private leftButton: Phaser.GameObjects.TileSprite | null = null;
     private rightButton: Phaser.GameObjects.TileSprite | null = null;
     private upButton: Phaser.GameObjects.TileSprite | null = null;
@@ -48,10 +48,21 @@ export default class CityScene extends Phaser.Scene {
         super('CityScene');
     }
 
-    init({playerData, socket, sfu}: { playerData: PlayerData; socket: WebSocketClient, sfu: SFUClient | null }) {
+    init({
+        playerData,
+        socket,
+        sfu,
+        onNearsChange,
+    }: {
+        playerData: PlayerData;
+        socket: WebSocketClient;
+        sfu: SFUClient | null;
+        onNearsChange?: (nearPlayers: PlayerData[]) => void;
+    }) {
         this.playerData = playerData;
         this.socket = socket;
         this.sfu = sfu;
+        this.onNearsChange = onNearsChange ?? null;
     }
 
     preload() {
@@ -153,50 +164,6 @@ export default class CityScene extends Phaser.Scene {
         this.overlayMask = this.add.graphics();
         this.overlayMask.setVisible(false);
 
-        // Render UI elements
-        const chatInput = document.createElement('input');
-        chatInput.type = 'text';
-        chatInput.placeholder = 'Type a message...';
-        chatInput.style.width = '100px';
-        chatInput.style.fontSize = '10px';
-        chatInput.style.zIndex = '1000';
-        chatInput.style.backgroundColor = 'rgba(255, 255, 255, 0.8)';
-        chatInput.style.border = '1px solid #000';
-        chatInput.style.padding = '5px';
-
-        // Listen for focus on the chat input field
-        chatInput.addEventListener('focus', () => {
-            if (this.game.input.keyboard) {
-                this.game.input.keyboard.enabled = false; // Disable Phaser's keyboard input
-            }
-        });
-
-        // Listen for blur (when the input field loses focus)
-        chatInput.addEventListener('blur', () => {
-            if (this.game.input.keyboard) {
-                this.game.input.keyboard.enabled = true; // Re-enable Phaser's keyboard input
-            }
-        });
-
-        // Listen for Enter key to send the message
-        chatInput.addEventListener('keydown', (event) => {
-            if (event.key === 'Enter') {
-                event.preventDefault(); // Prevent form submission
-                const message = chatInput.value.trim();
-                if (message) {
-                    this.#handleMessage(message);
-                    chatInput.value = '';
-                    chatInput.blur();
-                }
-            }
-        });
-
-        // Chat input DOM element
-        this.chatInput = this.add.dom(0, 0, chatInput);
-        this.chatInput.setOrigin(0.5);
-        this.chatInput.setScrollFactor(0);
-        this.chatInput.setVisible(false);
-
         // UI buttons
         this.leftButton = this.add.tileSprite(0, 0, 32, 32, 'buttons_ui', 105).setInteractive().setAlpha(0.75);
         this.rightButton = this.add.tileSprite(0, 0, 32, 32, 'buttons_ui', 90).setInteractive().setAlpha(0.75);
@@ -288,7 +255,6 @@ export default class CityScene extends Phaser.Scene {
             this.socket.onEnter = this.#handleEnter.bind(this);
             this.socket.onLeave = this.#handleLeave.bind(this);
             this.socket.onMove = this.#handleMove.bind(this);
-            this.socket.onTalk = this.#handleTalk.bind(this);
             this.socket.onEnterCar = this.#handleEnterCar.bind(this);
             this.socket.onLeaveCar = this.#handleLeaveCar.bind(this);
             this.socket.onMoveCar = this.#handleMoveCar.bind(this);
@@ -465,12 +431,14 @@ export default class CityScene extends Phaser.Scene {
         }
 
         // Clean up any stale nears (e.g. disconnected or replaced players)
+        let nearsChanged = false;
         for (const nearPlayer of this.nears) {
             const id = nearPlayer.getPlayerData().id;
             const currentOther = this.otherPlayers.get(id);
             if (!currentOther || currentOther !== nearPlayer || currentOther.isDriving || this.player?.isDriving) {
-                this.nears.delete(nearPlayer);
-                this.sfu?.removeRemoteStream(id);
+                if (this.#removeNear(nearPlayer)) {
+                    nearsChanged = true;
+                }
             }
         }
 
@@ -478,7 +446,7 @@ export default class CityScene extends Phaser.Scene {
         const viewerX = this.drivingCar ? this.drivingCar.x : (this.player?.getPosition().x ?? 0);
         const viewerY = this.drivingCar ? this.drivingCar.y : (this.player?.getPosition().y ?? 0);
 
-        for (const [playerId, otherPlayer] of this.otherPlayers) {
+        for (const [, otherPlayer] of this.otherPlayers) {
             const wasNear = this.nears.has(otherPlayer);
             const isClose = otherPlayer.checkProximity(viewerX, viewerY);
             const isNear = !otherPlayer.isDriving && !this.player?.isDriving && isClose;
@@ -486,12 +454,18 @@ export default class CityScene extends Phaser.Scene {
             if (isNear === wasNear) continue;
 
             if (isNear) {
-                this.nears.add(otherPlayer);
-                this.sfu?.requestRemoteStream(playerId);
+                if (this.#addNear(otherPlayer)) {
+                    nearsChanged = true;
+                }
             } else {
-                this.nears.delete(otherPlayer);
-                this.sfu?.removeRemoteStream(playerId);
+                if (this.#removeNear(otherPlayer)) {
+                    nearsChanged = true;
+                }
             }
+        }
+
+        if (nearsChanged) {
+            this.#emitNearsChange();
         }
 
         // Interpolate other players and remote cars every frame
@@ -530,7 +504,6 @@ export default class CityScene extends Phaser.Scene {
                 mask.invertAlpha = true;
                 this.overlay.setMask(mask);
             }
-            this.#showChatInput();
         } else {
             if (this.overlay) {
                 this.overlay.clear();
@@ -540,7 +513,6 @@ export default class CityScene extends Phaser.Scene {
             if (this.overlayMask) {
                 this.overlayMask.clear();
             }
-            this.#hideChatInput();
         }
 
         // update lasttimestamp so throttle actually works
@@ -654,22 +626,27 @@ export default class CityScene extends Phaser.Scene {
     #handleLeave(playerId: string) {
         if (!this.isSceneAlive) return;
 
+        let nearsChanged = false;
         for (const nearPlayer of this.nears) {
             if (nearPlayer.getPlayerData().id === playerId) {
-                this.nears.delete(nearPlayer);
-                this.sfu?.removeRemoteStream(playerId);
+                if (this.#removeNear(nearPlayer)) {
+                    nearsChanged = true;
+                }
             }
         }
 
         const otherPlayer = this.otherPlayers.get(playerId);
         if (otherPlayer) {
-            if (this.nears.has(otherPlayer)) {
-                this.nears.delete(otherPlayer);
-                this.sfu?.removeRemoteStream(playerId);
+            if (this.#removeNear(otherPlayer)) {
+                nearsChanged = true;
             }
             otherPlayer.destroy();
             this.otherPlayers.delete(playerId);
             this.moveBuffer.delete(playerId);
+        }
+
+        if (nearsChanged) {
+            this.#emitNearsChange();
         }
 
         // If leaving player was driving a car, release the car
@@ -697,14 +674,6 @@ export default class CityScene extends Phaser.Scene {
             prev: existing?.next ?? { x, y, animation, timestamp: receivedAt },
             next: { x, y, animation, timestamp: receivedAt }
         });
-    }
-
-    #handleTalk(playerId: string, message: string) {
-        if (!this.isSceneAlive) return;
-
-        if (this.otherPlayers.has(playerId)) {
-            this.otherPlayers.get(playerId)!.showChatMessage(message);
-        }
     }
 
     #pendingEnterCarId: string | null = null;
@@ -746,10 +715,9 @@ export default class CityScene extends Phaser.Scene {
                     this.player.isDriving = true;
                     this.player.getSprite()?.disableBody(true, true);
 
-                    for (const nearPlayer of this.nears) {
-                        this.sfu?.removeRemoteStream(nearPlayer.getPlayerData().id);
+                    if (this.#clearNears()) {
+                        this.#emitNearsChange();
                     }
-                    this.nears.clear();
                 }
 
                 const carSprite = car.getSprite();
@@ -764,9 +732,8 @@ export default class CityScene extends Phaser.Scene {
                 otherPlayer.isDriving = true;
                 otherPlayer.getSprite()?.setVisible(false);
 
-                if (this.nears.has(otherPlayer)) {
-                    this.nears.delete(otherPlayer);
-                    this.sfu?.removeRemoteStream(playerId);
+                if (this.#removeNear(otherPlayer)) {
+                    this.#emitNearsChange();
                 }
             }
         }
@@ -862,14 +829,34 @@ export default class CityScene extends Phaser.Scene {
         });
     }
 
-    #showChatInput() {
-        if (this.chatInput?.visible) return;
-        this.chatInput?.setVisible(true);
+    #addNear(otherPlayer: OtherPlayer): boolean {
+        if (this.nears.has(otherPlayer)) return false;
+        this.nears.add(otherPlayer);
+        otherPlayer.setNameVisible(true);
+        this.sfu?.requestRemoteStream(otherPlayer.getPlayerData().id);
+        return true;
     }
 
-    #hideChatInput() {
-        if (!this.chatInput?.visible) return;
-        this.chatInput?.setVisible(false);
+    #removeNear(otherPlayer: OtherPlayer): boolean {
+        if (!this.nears.has(otherPlayer)) return false;
+        this.nears.delete(otherPlayer);
+        otherPlayer.setNameVisible(false);
+        this.sfu?.removeRemoteStream(otherPlayer.getPlayerData().id);
+        return true;
+    }
+
+    #clearNears(): boolean {
+        if (this.nears.size === 0) return false;
+        for (const nearPlayer of this.nears) {
+            nearPlayer.setNameVisible(false);
+            this.sfu?.removeRemoteStream(nearPlayer.getPlayerData().id);
+        }
+        this.nears.clear();
+        return true;
+    }
+
+    #emitNearsChange() {
+        this.onNearsChange?.(Array.from(this.nears, (plr) => plr.getPlayerData()));
     }
 
     addOtherPlayer(playerData: any) {
@@ -878,9 +865,8 @@ export default class CityScene extends Phaser.Scene {
         if (this.otherPlayers.has(playerData.id)) {
             console.warn(`Player ${playerData.id} already exists. Updating data.`);
             const existing = this.otherPlayers.get(playerData.id);
-            if (existing && this.nears.has(existing)) {
-                this.nears.delete(existing);
-                this.sfu?.removeRemoteStream(playerData.id);
+            if (existing && this.#removeNear(existing)) {
+                this.#emitNearsChange();
             }
             existing?.destroy();
             this.otherPlayers.delete(playerData.id);
@@ -901,11 +887,6 @@ export default class CityScene extends Phaser.Scene {
                 }
             }
         }
-    }
-
-    #handleMessage(msg: string) {
-        this.socket?.sendTalk(Array.from(this.nears).map(plr => plr.getPlayerData().id), msg);
-        this.player?.showChatMessage(msg);
     }
 
     #adjustUIElements() {
@@ -988,10 +969,6 @@ export default class CityScene extends Phaser.Scene {
             this.eButton?.setPosition(ePos.x, ePos.y);
             this.eButton?.setVisible(this.wasNearCar);
         }
-
-        // Chat input positioning (centered at bottom)
-        const chatInputPos = getPos(50, 90);
-        this.chatInput?.setPosition(chatInputPos.x, chatInputPos.y);
     }
 
     private INTERP_DURATION = 120; // ms
@@ -1051,7 +1028,6 @@ export default class CityScene extends Phaser.Scene {
             this.socket.onEnter = () => {};
             this.socket.onLeave = () => {};
             this.socket.onMove = () => {};
-            this.socket.onTalk = () => {};
             this.socket.onEnterCar = () => {};
             this.socket.onLeaveCar = () => {};
             this.socket.onMoveCar = () => {};
@@ -1071,7 +1047,9 @@ export default class CityScene extends Phaser.Scene {
         this.cars.clear();
         this.moveBuffer.clear();
         this.carMoveBuffer.clear();
-        this.nears.clear();
+        if (this.#clearNears()) {
+            this.#emitNearsChange();
+        }
         this.player?.destroy();
         this.player = null;
     }
