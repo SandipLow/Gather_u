@@ -6,6 +6,8 @@
     import WebSocketClient from "../lib/websocket";
     import SFUClient from "../lib/sfu";
     import * as api from "../lib/api";
+    import Guide from "../components/Guide.svelte";
+    import { displayGuideText } from "../lib/utils";
 
     const TEST_SFU = import.meta.env.VITE_ENABLE_SFU === true || import.meta.env.VITE_ENABLE_SFU === "true";
     let game: Phaser.Game | null = null;
@@ -219,6 +221,7 @@
     });
 
     onDestroy(() => {
+        displayGuideText("");
         socket?.close();
         sfu?.close();
         game?.destroy(true);
@@ -269,6 +272,7 @@
 
     <div id="game-wrapper">
         <div id="game-container"></div>
+        <Guide />
     </div>
 
     {#if remoteStreams.size > 0}

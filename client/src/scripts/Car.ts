@@ -68,6 +68,7 @@ export default class Car extends Phaser.GameObjects.GameObject {
     public y: number
 
     private sprite?: Phaser.Physics.Arcade.Sprite
+    private outlineFx: Phaser.FX.Glow | null = null
 
     public isDriving: string | null = null
 
@@ -182,6 +183,19 @@ export default class Car extends Phaser.GameObjects.GameObject {
 
     public getSprite(): Phaser.Physics.Arcade.Sprite | undefined {
         return this.sprite
+    }
+
+    public setHighlighted(highlighted: boolean) {
+        if (!this.sprite?.postFX) return
+
+        if (highlighted) {
+            if (!this.outlineFx) {
+                this.outlineFx = this.sprite.postFX.addGlow(0xffffff, 10, 0, false, 0.25, 2)
+            }
+        } else if (this.outlineFx) {
+            this.sprite.postFX.remove(this.outlineFx)
+            this.outlineFx = null
+        }
     }
 
     public getSpeed(): number {
@@ -321,6 +335,7 @@ export default class Car extends Phaser.GameObjects.GameObject {
     }
 
     override destroy(fromScene?: boolean) {
+        this.outlineFx = null
         this.sprite?.destroy()
 
         super.destroy(fromScene)

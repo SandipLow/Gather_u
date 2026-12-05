@@ -4,6 +4,7 @@ import * as Assets from './assets';
 import WebSocketClient from '../lib/websocket';
 import { getPlayerData } from '../lib/api';
 import type SFUClient from '../lib/sfu';
+import { displayGuideText } from '../lib/utils';
 import Car from "./Car";
 
 export default class CityScene extends Phaser.Scene {
@@ -39,6 +40,7 @@ export default class CityScene extends Phaser.Scene {
     private housesLayer: Phaser.Tilemaps.TilemapLayer | null = null;
     private treesLayer: Phaser.Tilemaps.TilemapLayer | null = null;
     private cars: Map<string, Car> = new Map();
+    private targetCar: Car | null = null;
     private drivingCar: Car | null = null;
     private lastCarMoveTimestamp: number = 0;
 
@@ -334,7 +336,11 @@ export default class CityScene extends Phaser.Scene {
         driverId: string | null = null
     ): Car {
         if (this.cars.has(id)) {
-            this.cars.get(id)?.destroy();
+            const existingCar = this.cars.get(id);
+            if (this.targetCar === existingCar) {
+                this.targetCar = null;
+            }
+            existingCar?.destroy();
             this.cars.delete(id);
         }
 
@@ -396,16 +402,30 @@ export default class CityScene extends Phaser.Scene {
                 this.#adjustUIElements();
             }
         } else if (this.player && !this.player.isDriving) {
-            // Check proximity to enter
-            for (const car of this.cars.values()) {
-                if (car.isDriving) continue; // Already driven by someone
-                const isNear = car.checkProximity(this.player.getPosition().x, this.player.getPosition().y);
-                if (isNear) {
-                    this.#requestEnterCar(car);
-                    break;
-                }
+            const targetCar = this.#getTargetCar();
+            if (targetCar) {
+                this.#requestEnterCar(targetCar);
             }
         }
+    }
+
+    #getTargetCar(): Car | null {
+        if (!this.player || this.player.isDriving) return null;
+
+        const { x, y } = this.player.getPosition();
+        let closestCar: Car | null = null;
+        let closestDist = Infinity;
+
+        for (const car of this.cars.values()) {
+            if (car.isDriving || !car.checkProximity(x, y)) continue;
+            const dist = Math.hypot(x - car.x, y - car.y);
+            if (dist < closestDist) {
+                closestDist = dist;
+                closestCar = car;
+            }
+        }
+
+        return closestCar;
     }
 
     update(time: number, delta: number) {
@@ -429,15 +449,14 @@ export default class CityScene extends Phaser.Scene {
             this.player.update();
         }
 
-        // Check proximity to available car when walking to show/hide mobile 'E' button
-        let isNearAvailableCar = false;
-        if (this.player && !this.player.isDriving) {
-            for (const car of this.cars.values()) {
-                if (!car.isDriving && car.checkProximity(this.player.getPosition().x, this.player.getPosition().y)) {
-                    isNearAvailableCar = true;
-                    break;
-                }
-            }
+        // Check proximity to available car when walking to show/hide prompt, mobile 'E' button, and car outline
+        const nextTargetCar = this.#getTargetCar();
+        const isNearAvailableCar = nextTargetCar !== null;
+
+        if (nextTargetCar !== this.targetCar) {
+            this.targetCar?.setHighlighted(false);
+            this.targetCar = nextTargetCar;
+            this.targetCar?.setHighlighted(true);
         }
 
         if (isNearAvailableCar !== this.wasNearCar) {
@@ -714,6 +733,10 @@ export default class CityScene extends Phaser.Scene {
         const car = this.cars.get(carId);
         if (car) {
             car.setDriving(playerId);
+            if (this.targetCar === car) {
+                this.targetCar.setHighlighted(false);
+                this.targetCar = null;
+            }
         }
 
         if (playerId === this.playerData.id) {
@@ -894,8 +917,16 @@ export default class CityScene extends Phaser.Scene {
             this.upButton?.setVisible(false);
             this.downButton?.setVisible(false);
             this.eButton?.setVisible(false);
+
+            if (this.wasNearCar && !this.drivingCar) {
+                displayGuideText("Press E to Drive");
+            } else {
+                displayGuideText("");
+            }
             return;
         }
+
+        displayGuideText("");
 
         const zoom = this.cameras.main.zoom || 1;
         const centerX = this.cameras.main.centerX;
@@ -1010,6 +1041,10 @@ export default class CityScene extends Phaser.Scene {
 
     #handleShutdown() {
         this.isSceneAlive = false;
+        this.wasNearCar = false;
+        this.targetCar?.setHighlighted(false);
+        this.targetCar = null;
+        displayGuideText("");
 
         if (this.socket) {
             this.socket.onInit = () => {};
